@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { transcriptEvidence } from '../server/retrieval.js';
+
+test('pairs candidate answers with the preceding interviewer question', () => {
+  const evidence = transcriptEvidence([{
+    id: 'round-a', name: 'Sam Rivera', role: 'Engineer', question: 'Design a checkout service.',
+    entries: [
+      { id: 'q1', source: 'mic', text: 'How would you set pricing for the service?', time: 8 },
+      { id: 'a1', source: 'tab', text: 'We decided to charge $12 per account each month.', time: 21 },
+      { id: 'q2', source: 'mic', text: 'How would you handle a failed payment?', time: 31 },
+      { id: 'a2', source: 'tab', text: 'I would retry the payment and alert the customer.', time: 42 },
+    ],
+  }]);
+  assert.equal(evidence.length, 2);
+  assert.equal(evidence[0].question, 'How would you set pricing for the service?');
+  assert.equal(evidence[0].answer, 'We decided to charge $12 per account each month.');
+  assert.equal(evidence[1].question, 'How would you handle a failed payment?');
+  assert.equal(evidence[0].id, 'round-a:a1');
+});
+
+test('keeps every candidate answer as a citation and excludes interviewer-only turns', () => {
+  const evidence = transcriptEvidence([{
+    id: 'round-a', name: 'Sam Rivera', role: 'Engineer', question: 'Design a checkout service.',
+    entries: [
+      { id: 'q1', source: 'mic', text: 'How would you set pricing for the service?', time: 8 },
+      { id: 'a1', source: 'tab', text: 'We decided to charge $12 per account each month.', time: 21 },
+      { id: 'q2', source: 'mic', text: 'What database would you choose?', time: 31 },
+      { id: 'a2', source: 'tab', text: 'I would use Postgres for transactions.', time: 42 },
+    ],
+  }]);
+  assert.equal(evidence.length, 2);
+  assert.deepEqual(evidence.map(item => item.id), ['round-a:a1', 'round-a:a2']);
+  assert.equal(evidence[1].question, 'What database would you choose?');
+});
