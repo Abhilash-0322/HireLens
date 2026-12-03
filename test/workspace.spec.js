@@ -128,3 +128,34 @@ test('registers and signs in through the local account form', async ({ page }) =
   await expect(page.getByRole('heading', { name: 'Interview room' })).toBeVisible();
   await expect(page.getByText('morgan@example.com')).toBeVisible();
 });
+
+test('asks about one selected interview and opens the cited transcript entry', async ({ page }) => {
+  const saved = {
+    id: 'round-a', name: 'Sam Rivera', role: 'Engineer', question: 'Design a checkout service.', elapsed: 42,
+    entries: [
+      { id: 'q1', source: 'mic', text: 'How would you set pricing for the service?', time: 8 },
+      { id: 'a1', source: 'tab', text: 'We decided to charge $12 per account each month.', time: 21 },
+    ], pins: [], evidence: {}, overrides: {}, followup: null,
+  };
+  await page.route('/api/auth/me', route => route.fulfill({ json: { user: { id: 'user1', name: 'Interviewer', email: 'owner@example.com' } } }));
+  await page.route('/api/interviews', route => route.fulfill({ json: { interviews: [saved] } }));
+  await page.route('/api/interviews/round-a/ask', async route => {
+    expect(route.request().postDataJSON().question).toContain('pricing');
+    await route.fulfill({ json: {
+      answer: 'Sam said they decided to charge $12 per account each month.',
+      citations: [{ id: 'round-a:a1', interviewId: 'round-a', candidate: 'Sam Rivera', role: 'Engineer',
+        interviewQuestion: saved.question, question: saved.entries[0].text,
+        answer: saved.entries[1].text, time: 21 }],
+    } });
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Ask AI' }).first().click();
+  await page.getByLabel('Interview', { exact: true }).selectOption('round-a');
+  await page.getByLabel('Your question').fill('What did the candidate decide about pricing?');
+  await page.getByRole('region', { name: 'Ask about a selected interview' }).getByRole('button', { name: 'Ask AI' }).click();
+  await expect(page.getByText('Sam said they decided to charge $12 per account each month.')).toBeVisible();
+  await expect(page.getByText('Interviewer asked: How would you set pricing for the service?')).toBeVisible();
+  await page.getByRole('button', { name: /Sam Rivera.*We decided to charge/ }).click();
+  await expect(page.getByRole('heading', { name: 'Interview room' })).toBeVisible();
+  await expect(page.locator('article.selected')).toContainText('We decided to charge $12 per account each month.');
+});

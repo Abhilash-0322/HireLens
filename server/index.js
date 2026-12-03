@@ -2,12 +2,13 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
-import { analyzeInterview, connectTranscriber } from './gemini.js';
+import { analyzeInterview, answerInterviewQuestion, connectTranscriber } from './gemini.js';
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Account, connectDatabase, Interview } from './database.js';
 import { createAuthentication } from './auth.js';
+import { transcriptEvidence } from './retrieval.js';
 
 const key = process.env.GEMINI_API_KEY?.trim();
 const port = Number(process.env.PORT || 4173);
@@ -58,6 +59,29 @@ app.put('/api/interviews/:id', authentication.session, async (req, res) => {
 app.delete('/api/interviews/:id', authentication.session, async (req, res) => {
   await Interview.deleteOne({ owner: req.user._id, interviewId: req.params.id });
   return res.json({ ok: true });
+});
+app.post('/api/interviews/:id/ask', authentication.session, async (req, res) => {
+  if (!key) return res.status(503).json({ error: 'Set GEMINI_API_KEY to ask questions about past interviews.' });
+  const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+  if (!question || question.length > 500) return res.status(400).json({ error: 'Enter a question up to 500 characters.' });
+  const interview = await Interview.findOne({ owner: req.user._id, interviewId: req.params.id }).lean();
+  if (!interview) return res.status(404).json({ error: 'Interview not found.' });
+  const saved = toInterview(interview);
+  const evidence = transcriptEvidence([saved]);
+  const transcript = saved.entries.map(entry => ({
+    id: `${saved.id}:${entry.id}`,
+    speaker: entry.source === 'tab' ? 'Candidate' : 'Interviewer',
+    text: entry.text,
+    time: entry.time,
+  }));
+  if (!transcript.length) return res.json({ answer: 'This interview has no saved transcript yet.', citations: [] });
+  try {
+    return res.json(await answerInterviewQuestion(key, question, evidence, transcript));
+  } catch (error) {
+    const message = /^Gemini answer returned HTTP \d+\.$/.test(error.message)
+      ? error.message : 'Gemini could not answer from your interview transcripts. Try again.';
+    return res.status(502).json({ error: message });
+  }
 });
 app.post('/api/analyze', authentication.session, async (req, res) => {
   if (!key) return res.status(503).json({ error: 'Set GEMINI_API_KEY to enable live analysis.' });

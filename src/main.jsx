@@ -37,6 +37,11 @@ function App() {
   const [notice, setNotice] = useState('');
   const [audioError, setAudioError] = useState('');
   const [analysis, setAnalysis] = useState({ pending: false, error: '', retry: 0 });
+  const [archiveQuestion, setArchiveQuestion] = useState('');
+  const [archiveAnswer, setArchiveAnswer] = useState(null);
+  const [archiveBusy, setArchiveBusy] = useState(false);
+  const [archiveError, setArchiveError] = useState('');
+  const [askInterviewId, setAskInterviewId] = useState('');
   const connections = useRef({});
   const saveQueue = useRef(Promise.resolve());
   const currentId = useRef(sample.id);
@@ -128,6 +133,34 @@ function App() {
     setHistory([]);
     setSession(sample);
     setView('workspace');
+  }
+
+  async function askInterview(event) {
+    event.preventDefault();
+    setArchiveError('');
+    setArchiveAnswer(null);
+    setArchiveBusy(true);
+    try {
+      const response = await fetch(`/api/interviews/${encodeURIComponent(askInterviewId)}/ask`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ question: archiveQuestion.trim() }),
+      });
+      const body = await response.text();
+      let result;
+      try { result = JSON.parse(body); }
+      catch { throw new Error('The HireLens server needs a restart. Stop it and run npm run dev again.'); }
+      if (!response.ok) throw new Error(result.error || 'Could not ask about this interview.');
+      setArchiveAnswer(result);
+    } catch (error) { setArchiveError(error.message); }
+    finally { setArchiveBusy(false); }
+  }
+
+  function openAnswerCitation(citation) {
+    const interview = history.find(item => item.id === citation.interviewId);
+    if (!interview) return;
+    loadSession(interview);
+    setSelected(citation.id.slice(interview.id.length + 1));
+    setTimeout(() => document.getElementById(`entry-${citation.id.slice(interview.id.length + 1)}`)?.scrollIntoView({ block: 'center' }), 30);
   }
 
   useEffect(() => {
@@ -319,6 +352,7 @@ function App() {
       <nav aria-label="Workspace">
         <button className={view === 'workspace' ? 'nav-item current' : 'nav-item'} onClick={() => setView('workspace')}><LayoutGrid size={17} /> Interview room</button>
         <button className={view === 'history' ? 'nav-item current' : 'nav-item'} onClick={() => setView('history')}><History size={17} /> Past interviews</button>
+        <button className={view === 'ask' ? 'nav-item current' : 'nav-item'} onClick={() => setView('ask')}><Sparkles size={17} /> Ask AI</button>
       </nav>
       <div className="sidebar-bottom">
         <button className="nav-item" onClick={() => setDialog('help')}><CircleHelp size={17} /> Capture guide</button>
@@ -328,13 +362,36 @@ function App() {
 
     <main className="main">
       <header className="topbar">
-        <div className="breadcrumb"><span>Workspace</span><span className="separator">/</span><strong>{view === 'workspace' ? 'Interview room' : 'Past interviews'}</strong></div>
+        <div className="breadcrumb"><span>Workspace</span><span className="separator">/</span><strong>{view === 'workspace' ? 'Interview room' : view === 'history' ? 'Past interviews' : 'Ask AI'}</strong></div>
         <div className="topbar-actions"><button className="button secondary topbar-signout" onClick={signOut}><LogOut size={16} /> Sign out</button><button className="button primary new-button" onClick={openNew} disabled={active || stopping}><Plus size={17} /> New interview</button></div>
       </header>
-      {view === 'history' ? <div className="page">
-        <div className="page-title"><div><h1>Past interviews</h1><p>Review scorecards saved in this browser.</p></div></div>
+      {view === 'ask' ? <div className="page ask-page">
+        <div className="page-title"><div><h1>Ask about an interview</h1><p>Choose one interview and ask about anything in its full transcript.</p></div></div>
+        <section className="card archive-ask" aria-label="Ask about a selected interview">
+          <div className="archive-ask-heading"><span className="section-icon violet"><Sparkles size={19} /></span><div><h2>Transcript Q&amp;A</h2><p>HireLens uses the selected interview only and cites the candidate’s original answer.</p></div></div>
+          <form className="archive-ask-form ask-interview-form" onSubmit={askInterview}>
+            <label className="ask-interview-select"><span>Interview</span><select aria-label="Interview" value={askInterviewId} onChange={event => { setAskInterviewId(event.target.value); setArchiveAnswer(null); setArchiveError(''); }}>
+              <option value="">Select a saved interview</option>
+              {history.map(item => <option key={item.id} value={item.id}>{item.name} · {item.role}</option>)}
+            </select></label>
+            <label className="ask-question-label"><span>Your question</span><input id="archive-question" value={archiveQuestion} onChange={event => setArchiveQuestion(event.target.value)} maxLength={500} placeholder="What approach did the candidate suggest for pricing?" /></label>
+            <button className="button primary" disabled={!askInterviewId || !archiveQuestion.trim() || archiveBusy}><Sparkles size={16} />{archiveBusy ? 'Thinking…' : 'Ask AI'}</button>
+          </form>
+          {!history.length && <p className="empty-history">Saved interviews will appear here after you finish and save an interview.</p>}
+          {archiveError && <p className="archive-error" role="alert">{archiveError}</p>}
+          {archiveAnswer && <div className="archive-answer" aria-live="polite">
+            <p>{archiveAnswer.answer}</p>
+            {archiveAnswer.citations.length > 0 && <div className="answer-citations"><h3>Transcript citations</h3>{archiveAnswer.citations.map(citation => <button key={citation.id} className="answer-citation" onClick={() => openAnswerCitation(citation)}>
+              <span className="citation-heading">{citation.candidate} · {citation.role} · {clock(citation.time)}</span>
+              <span><strong>Interviewer asked:</strong> {citation.question}</span>
+              <span><strong>Candidate answered:</strong> “{citation.answer}”</span>
+            </button>)}</div>}
+          </div>}
+        </section>
+      </div> : view === 'history' ? <div className="page">
+        <div className="page-title"><div><h1>Past interviews</h1><p>Ask about candidate answers across your saved interviews.</p></div></div>
         <section className="card history-card" aria-label="Saved interviews">
-          {history.length === 0 && <p className="empty-history">Completed interviews will appear here.</p>}
+          {history.length === 0 && <p className="empty-history">Completed interviews will appear here. Save an interview to ask questions about its transcript.</p>}
           {history.map(item => <button className="history-row" key={item.id} onClick={() => {
             if (active || stopping) { announce('End the current interview to open a saved scorecard'); return; }
             loadSession(item);
