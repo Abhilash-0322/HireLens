@@ -140,22 +140,38 @@ test('asks about one selected interview and opens the cited transcript entry', a
   await page.route('/api/auth/me', route => route.fulfill({ json: { user: { id: 'user1', name: 'Interviewer', email: 'owner@example.com' } } }));
   await page.route('/api/interviews', route => route.fulfill({ json: { interviews: [saved] } }));
   await page.route('/api/interviews/round-a/ask', async route => {
-    expect(route.request().postDataJSON().question).toContain('pricing');
-    await route.fulfill({ json: {
-      answer: 'Sam said they decided to charge $12 per account each month.',
-      citations: [{ id: 'round-a:a1', interviewId: 'round-a', candidate: 'Sam Rivera', role: 'Engineer',
-        interviewQuestion: saved.question, question: saved.entries[0].text,
-        answer: saved.entries[1].text, time: 21 }],
-    } });
+    const request = route.request().postDataJSON();
+    const firstTurn = request.question.startsWith('What did the candidate decide')
+    const answer = firstTurn
+      ? 'Sam said they decided to charge $12 per account each month.'
+      : 'The candidate described a recurring monthly subscription.';
+    if (firstTurn) {
+      expect(request.history).toEqual([]);
+    } else {
+      expect(request.history).toEqual([
+        { role: 'user', text: 'What did the candidate decide about pricing?' },
+        { role: 'model', text: 'Sam said they decided to charge $12 per account each month.' },
+      ]);
+    }
+    const citation = { id: 'round-a:a1', interviewId: 'round-a', candidate: 'Sam Rivera', role: 'Engineer',
+      interviewQuestion: saved.question, question: saved.entries[0].text, answer: saved.entries[1].text, time: 21 };
+    await route.fulfill({ status: 200, contentType: 'application/x-ndjson', body: [
+      { type: 'delta', text: answer },
+      { type: 'done', answer, citations: [citation] },
+    ].map(event => JSON.stringify(event)).join('\n') + '\n' });
   });
   await page.goto('/');
   await page.getByRole('button', { name: 'Ask AI' }).first().click();
   await page.getByLabel('Interview', { exact: true }).selectOption('round-a');
-  await page.getByLabel('Your question').fill('What did the candidate decide about pricing?');
-  await page.getByRole('region', { name: 'Ask about a selected interview' }).getByRole('button', { name: 'Ask AI' }).click();
+  await expect(page.getByText('What would you like to know?')).toBeVisible();
+  await page.getByLabel('Ask a question about this interview').fill('What did the candidate decide about pricing?');
+  await page.getByRole('button', { name: 'Send' }).click();
   await expect(page.getByText('Sam said they decided to charge $12 per account each month.')).toBeVisible();
-  await expect(page.getByText('Interviewer asked: How would you set pricing for the service?')).toBeVisible();
-  await page.getByRole('button', { name: /Sam Rivera.*We decided to charge/ }).click();
+  await expect(page.getByText('Sources from transcript')).toBeVisible();
+  await page.getByLabel('Ask a question about this interview').fill('Why did they choose monthly pricing?');
+  await page.getByRole('button', { name: 'Send' }).click();
+  await expect(page.getByText('The candidate described a recurring monthly subscription.')).toBeVisible();
+  await page.getByRole('button', { name: /We decided to charge \$12 per account/ }).first().click();
   await expect(page.getByRole('heading', { name: 'Interview room' })).toBeVisible();
   await expect(page.locator('article.selected')).toContainText('We decided to charge $12 per account each month.');
 });

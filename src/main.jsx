@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import {
   AudioLines, Bookmark, Check, ChevronDown, CircleHelp, Clock3, Code2, Copy,
   Download, Flag, History, LayoutGrid, ListChecks, Mic, Monitor, Network, Plus, Radio,
-  Sparkles, Square, X, MessagesSquare, LogOut,
+  Sparkles, Square, X, MessagesSquare, LogOut, Send, UserRound,
 } from 'lucide-react';
 import { openAudioSource } from './audio.js';
 import { clock, highlightLabels, isCovered, reportText, rubric, sample, speakers } from './interview.js';
@@ -19,6 +19,13 @@ const inputs = [
   { id: 'tab', title: 'Browser tab', role: 'Candidate', icon: Monitor },
 ];
 const wave = [11, 22, 15, 30, 45, 27, 34, 55, 41, 64, 35, 48, 70, 52, 31, 59, 43, 66, 47, 72, 49, 59, 33, 52, 42, 64, 58, 31, 53, 38, 44, 24, 36, 23, 15, 8];
+function readableAnswer(text) {
+  const unmatched = text.lastIndexOf('[[');
+  const closes = unmatched < 0 ? -1 : text.indexOf(']]', unmatched);
+  const complete = closes >= 0 ? text : unmatched >= 0 ? text.slice(0, unmatched) : text;
+  return complete.replace(/\s*\[\[[^\]]+\]\]/g, '').trimStart();
+}
+
 function App() {
   const [session, setSession] = useState(sample);
   const [history, setHistory] = useState([]);
@@ -37,17 +44,18 @@ function App() {
   const [notice, setNotice] = useState('');
   const [audioError, setAudioError] = useState('');
   const [analysis, setAnalysis] = useState({ pending: false, error: '', retry: 0 });
-  const [archiveQuestion, setArchiveQuestion] = useState('');
-  const [archiveAnswer, setArchiveAnswer] = useState(null);
-  const [archiveBusy, setArchiveBusy] = useState(false);
-  const [archiveError, setArchiveError] = useState('');
   const [askInterviewId, setAskInterviewId] = useState('');
+  const [chatInput, setChatInput] = useState('');
+  const [chatMessages, setChatMessages] = useState([]);
+  const [chatStreaming, setChatStreaming] = useState(false);
   const connections = useRef({});
   const saveQueue = useRef(Promise.resolve());
   const currentId = useRef(sample.id);
   const startAt = useRef(0);
   const toastTimer = useRef();
   const transcript = useRef();
+  const chatEnd = useRef();
+  const chatAbort = useRef();
 
   const active = session.status === 'active';
   const stopping = session.status === 'stopping';
@@ -55,6 +63,8 @@ function App() {
   const selectedEntry = session.entries.find(entry => entry.id === selected);
   const covered = rubric.filter(item => isCovered(session, item.id)).length;
   const lastCandidate = session.entries.findLast(entry => entry.source === 'tab')?.id;
+
+  useEffect(() => { chatEnd.current?.scrollIntoView({ block: 'end' }); }, [chatMessages]);
 
   useEffect(() => {
     Promise.all([fetch('/api/status'), fetch('/api/auth/me')]).then(async ([status, me]) => {
@@ -127,32 +137,80 @@ function App() {
   }
 
   async function signOut() {
+    chatAbort.current?.abort();
     if (active || stopping) endInterview();
     await fetch('/api/auth/logout', { method: 'POST' });
     setUser(null);
     setHistory([]);
+    setAskInterviewId('');
+    setChatMessages([]);
     setSession(sample);
     setView('workspace');
   }
 
-  async function askInterview(event) {
-    event.preventDefault();
-    setArchiveError('');
-    setArchiveAnswer(null);
-    setArchiveBusy(true);
+  function updateChatMessage(id, update) {
+    setChatMessages(messages => messages.map(message => message.id === id ? { ...message, ...update } : message));
+  }
+
+  async function sendInterviewQuestion(event, suggestedQuestion) {
+    event?.preventDefault();
+    const question = (suggestedQuestion ?? chatInput).trim();
+    if (!askInterviewId || !question || chatStreaming) return;
+    const previousHistory = chatMessages.filter(message => ['user', 'assistant'].includes(message.role) && message.text.trim())
+      .slice(-10).map(message => ({ role: message.role === 'assistant' ? 'model' : 'user', text: message.text }));
+    const userMessage = { id: `user-${Date.now()}`, role: 'user', text: question };
+    const answerId = `answer-${Date.now()}`;
+    setChatMessages(messages => [...messages, userMessage, { id: answerId, role: 'assistant', question, text: '', citations: [], streaming: true }]);
+    setChatInput('');
+    const controller = new AbortController();
+    chatAbort.current = controller;
+    setChatStreaming(true);
+    let streamedText = '';
     try {
       const response = await fetch(`/api/interviews/${encodeURIComponent(askInterviewId)}/ask`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ question: archiveQuestion.trim() }),
+        method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ question, history: previousHistory }),
       });
-      const body = await response.text();
-      let result;
-      try { result = JSON.parse(body); }
-      catch { throw new Error('The HireLens server needs a restart. Stop it and run npm run dev again.'); }
-      if (!response.ok) throw new Error(result.error || 'Could not ask about this interview.');
-      setArchiveAnswer(result);
-    } catch (error) { setArchiveError(error.message); }
-    finally { setArchiveBusy(false); }
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.error || 'Could not ask about this interview.');
+      }
+      if (!response.body) throw new Error('Streaming is unavailable in this browser.');
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let completed = false;
+      const handleEvent = event => {
+        if (event.type === 'delta') {
+          streamedText += event.text;
+          updateChatMessage(answerId, { text: readableAnswer(streamedText), streaming: true });
+        } else if (event.type === 'done') {
+          completed = true;
+          updateChatMessage(answerId, { text: event.answer, citations: event.citations ?? [], streaming: false });
+        } else if (event.type === 'error') {
+          throw new Error(event.error || 'Gemini could not finish this answer.');
+        }
+      };
+      while (true) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value, { stream: !done });
+        let newline;
+        while ((newline = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, newline).trim();
+          buffer = buffer.slice(newline + 1);
+          if (line) handleEvent(JSON.parse(line));
+        }
+        if (done) break;
+      }
+      if (buffer.trim()) handleEvent(JSON.parse(buffer));
+      if (!completed) throw new Error('The answer stream ended before Gemini finished.');
+    } catch (error) {
+      if (error.name === 'AbortError') updateChatMessage(answerId, { text: readableAnswer(streamedText), streaming: false, stopped: true });
+      else updateChatMessage(answerId, { text: readableAnswer(streamedText), streaming: false, error: error.message });
+    } finally {
+      if (chatAbort.current === controller) chatAbort.current = null;
+      setChatStreaming(false);
+    }
   }
 
   function openAnswerCitation(citation) {
@@ -366,27 +424,48 @@ function App() {
         <div className="topbar-actions"><button className="button secondary topbar-signout" onClick={signOut}><LogOut size={16} /> Sign out</button><button className="button primary new-button" onClick={openNew} disabled={active || stopping}><Plus size={17} /> New interview</button></div>
       </header>
       {view === 'ask' ? <div className="page ask-page">
-        <div className="page-title"><div><h1>Ask about an interview</h1><p>Choose one interview and ask about anything in its full transcript.</p></div></div>
-        <section className="card archive-ask" aria-label="Ask about a selected interview">
-          <div className="archive-ask-heading"><span className="section-icon violet"><Sparkles size={19} /></span><div><h2>Transcript Q&amp;A</h2><p>HireLens uses the selected interview only and cites the candidate’s original answer.</p></div></div>
-          <form className="archive-ask-form ask-interview-form" onSubmit={askInterview}>
-            <label className="ask-interview-select"><span>Interview</span><select aria-label="Interview" value={askInterviewId} onChange={event => { setAskInterviewId(event.target.value); setArchiveAnswer(null); setArchiveError(''); }}>
-              <option value="">Select a saved interview</option>
-              {history.map(item => <option key={item.id} value={item.id}>{item.name} · {item.role}</option>)}
-            </select></label>
-            <label className="ask-question-label"><span>Your question</span><input id="archive-question" value={archiveQuestion} onChange={event => setArchiveQuestion(event.target.value)} maxLength={500} placeholder="What approach did the candidate suggest for pricing?" /></label>
-            <button className="button primary" disabled={!askInterviewId || !archiveQuestion.trim() || archiveBusy}><Sparkles size={16} />{archiveBusy ? 'Thinking…' : 'Ask AI'}</button>
+        <div className="page-title"><div><h1>Interview Q&amp;A</h1><p>Ask follow-ups about one candidate, grounded in their full transcript.</p></div></div>
+        <section className="qa-context card" aria-label="Interview context">
+          <label><span>Interview</span><select aria-label="Interview" value={askInterviewId} onChange={event => {
+            chatAbort.current?.abort();
+            setAskInterviewId(event.target.value);
+            setChatMessages([]);
+          }}>
+            <option value="">Choose a saved interview</option>
+            {history.map(item => <option key={item.id} value={item.id}>{item.name} · {item.role}</option>)}
+          </select></label>
+          {history.find(item => item.id === askInterviewId) ? <div className="qa-context-details">
+            <span className="id-avatar">{initials(history.find(item => item.id === askInterviewId).name)}</span>
+            <span><strong>{history.find(item => item.id === askInterviewId).name}</strong><small>{history.find(item => item.id === askInterviewId).role}</small></span>
+            <span className="qa-context-stat">{history.find(item => item.id === askInterviewId).entries.length} transcript segments</span>
+          </div> : <p className="qa-context-empty">Your questions and answers stay scoped to the interview you select.</p>}
+          <button className="button secondary qa-new-chat" disabled={!askInterviewId || chatStreaming || !chatMessages.length} onClick={() => setChatMessages([])}><X size={15} /> New chat</button>
+        </section>
+
+        <section className="qa-chat card" aria-label="Interview Q&A chat">
+          <div className="qa-chat-heading"><span className="qa-ai-avatar"><Sparkles size={17} /></span><div><strong>HireLens assistant</strong><small>{askInterviewId ? 'Answers are grounded in this interview transcript' : 'Select an interview to start'}</small></div><span className="qa-live-status"><i />{chatStreaming ? 'Responding' : 'Transcript grounded'}</span></div>
+          <div className="qa-messages" role="log" aria-live="polite" aria-label="Conversation">
+            {!askInterviewId && <div className="qa-empty"><span className="qa-empty-icon"><MessagesSquare size={23} /></span><h2>Choose an interview to get started</h2><p>HireLens will read the full transcript, keep follow-up questions in context, and link answers back to the candidate’s words.</p>{!history.length && <small>There are no saved interviews yet.</small>}</div>}
+            {askInterviewId && !chatMessages.length && <div className="qa-empty"><span className="qa-empty-icon"><Sparkles size={23} /></span><h2>What would you like to know?</h2><p>Ask in plain language. Answers stay grounded in the transcript and include clickable sources.</p><div className="qa-suggestions">
+              {['What was the candidate’s main approach?', 'Which trade-offs did they discuss?', 'What did they say about failure cases?'].map(prompt => <button key={prompt} disabled={chatStreaming} onClick={() => void sendInterviewQuestion(null, prompt)}>{prompt}<span>→</span></button>)}
+            </div></div>}
+            {chatMessages.map(message => <article className={`qa-message ${message.role === 'user' ? 'from-user' : 'from-ai'}`} key={message.id}>
+              <span className={`qa-message-avatar ${message.role === 'user' ? 'user' : ''}`}>{message.role === 'user' ? <UserRound size={16} /> : <Sparkles size={15} />}</span>
+              <div className="qa-message-content"><div className="qa-message-meta">{message.role === 'user' ? 'You' : 'HireLens'}{message.streaming && <span className="qa-generating">Writing answer<span className="typing-dots"><i /><i /><i /></span></span>}{message.stopped && <span className="qa-stopped">Stopped</span>}</div>
+                {message.text && <p className={message.streaming ? 'streaming-text' : ''}>{message.text}{message.streaming && <span className="stream-cursor" aria-hidden="true" />}</p>}
+                {message.error && <div className="qa-message-error" role="alert">{message.error}<button onClick={() => void sendInterviewQuestion(null, message.question)}>Try again</button></div>}
+                {!!message.citations?.length && <div className="qa-citations"><span>Sources from transcript</span>{message.citations.map(citation => <button key={citation.id} onClick={() => openAnswerCitation(citation)}><span className="qa-source-time">{clock(citation.time)}</span><span><strong>“{citation.answer}”</strong><small>Asked: {citation.question}</small></span><span className="qa-source-arrow">↗</span></button>)}</div>}
+              </div>
+            </article>)}
+            <div ref={chatEnd} />
+          </div>
+          <form className="qa-composer" onSubmit={event => void sendInterviewQuestion(event)}>
+            <label className="sr-only" htmlFor="qa-prompt">Ask a question about this interview</label>
+            <textarea id="qa-prompt" value={chatInput} maxLength={500} disabled={!askInterviewId || chatStreaming} placeholder={askInterviewId ? 'Ask a question or follow up…' : 'Select an interview first'} onChange={event => setChatInput(event.target.value)} onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendInterviewQuestion(null); }
+            }} />
+            <div className="qa-composer-footer"><span>AI can miss details. Check important answers against the transcript.</span><div>{chatStreaming ? <button type="button" className="button secondary qa-stop-button" onClick={() => chatAbort.current?.abort()}><Square size={13} /> Stop</button> : <button className="button primary" disabled={!askInterviewId || !chatInput.trim()}><Send size={15} /> Send</button>}</div></div>
           </form>
-          {!history.length && <p className="empty-history">Saved interviews will appear here after you finish and save an interview.</p>}
-          {archiveError && <p className="archive-error" role="alert">{archiveError}</p>}
-          {archiveAnswer && <div className="archive-answer" aria-live="polite">
-            <p>{archiveAnswer.answer}</p>
-            {archiveAnswer.citations.length > 0 && <div className="answer-citations"><h3>Transcript citations</h3>{archiveAnswer.citations.map(citation => <button key={citation.id} className="answer-citation" onClick={() => openAnswerCitation(citation)}>
-              <span className="citation-heading">{citation.candidate} · {citation.role} · {clock(citation.time)}</span>
-              <span><strong>Interviewer asked:</strong> {citation.question}</span>
-              <span><strong>Candidate answered:</strong> “{citation.answer}”</span>
-            </button>)}</div>}
-          </div>}
         </section>
       </div> : view === 'history' ? <div className="page">
         <div className="page-title"><div><h1>Past interviews</h1><p>Ask about candidate answers across your saved interviews.</p></div></div>
