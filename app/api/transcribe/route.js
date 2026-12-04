@@ -1,9 +1,6 @@
 import { connection } from 'next/server';
 import { upgradeWebSocket } from '@vercel/functions';
-import { getGeminiKey } from '../../../lib/env.js';
-import { getUserFromRequest } from '../../../lib/auth.js';
-import { ensureDatabase } from '../../../lib/db.js';
-import { bindTranscribeSocket } from '../../../server/transcribe-connection.js';
+import { authorizeTranscribeRequest, attachTranscribeSocket } from '../../../lib/transcribe-route.js';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -11,11 +8,17 @@ export const maxDuration = 300;
 
 export async function GET(request) {
   await connection();
-  await ensureDatabase();
-  const user = await getUserFromRequest(request);
-  if (!user) return new Response('Sign in to start transcription.', { status: 401 });
-  const key = getGeminiKey();
-  return upgradeWebSocket((ws) => {
-    bindTranscribeSocket(ws, key);
-  }, { maxPayload: 6400 });
+  const auth = await authorizeTranscribeRequest(request);
+  if (auth.error) return auth.error;
+  try {
+    return await upgradeWebSocket((ws) => {
+      attachTranscribeSocket(ws, auth.key);
+    }, { maxPayload: 6400 });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'WebSocket upgrade failed';
+    return Response.json({
+      error: detail,
+      hint: 'Locally use npm run dev (custom server) or npm run dev:vercel. On Vercel enable Fluid compute and redeploy.',
+    }, { status: 426 });
+  }
 }

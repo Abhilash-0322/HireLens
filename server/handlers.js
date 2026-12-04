@@ -13,7 +13,11 @@ async function interviewOwned(ownerId, interviewId) {
 }
 
 export function statusPayload() {
-  return { configured: Boolean(getGeminiKey()), database: true };
+  return {
+    configured: Boolean(getGeminiKey()),
+    database: true,
+    transcribeTransport: process.env.VERCEL ? 'vercel-websocket' : 'dev-server',
+  };
 }
 
 export async function listInterviews(user) {

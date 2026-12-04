@@ -84,7 +84,7 @@ test('live interview applies its AI-generated rubric and reopens that scorecard'
     } });
   });
   let streams = 0;
-  await page.routeWebSocket(/\/api\/transcribe$/, ws => {
+  await page.routeWebSocket(/\/(api\/transcribe|hirelens-ws\/transcribe)$/, ws => {
     const index = streams++;
     let sent = false;
     ws.send(JSON.stringify({ type: 'ready' }));

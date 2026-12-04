@@ -112,7 +112,7 @@ npm run dev
 
 Create an account on first visit to the app. For live transcription and AI features, set `GEMINI_API_KEY` (see `.env.example`).
 
-For **live transcription** locally, use `npm run dev:vercel` (`vercel dev`) so `/api/transcribe` WebSocket upgrade matches production.
+`npm run dev` runs a custom server; live audio uses **`/hirelens-ws/transcribe`** locally (production/Vercel uses **`/api/transcribe`**). Plain `next dev` will not stream transcription.
 
 **Production build**
 
