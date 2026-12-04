@@ -20,7 +20,7 @@ function sessionCookie(response) {
 }
 
 test('accounts authenticate and MongoDB interview records stay private to their owner', async t => {
-  server = spawn(process.execPath, ['--env-file-if-exists=.env', 'server/index.js'], {
+  server = spawn('npx', ['next', 'dev', '-p', String(port)], {
     cwd: process.cwd(), stdio: 'ignore', env: {
       ...process.env, PORT: String(port), GEMINI_API_KEY: '', SESSION_SECRET: 'integration-test-secret',
       MONGODB_URI: `mongodb://127.0.0.1:27017/${databaseName}`,

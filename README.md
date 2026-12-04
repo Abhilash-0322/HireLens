@@ -2,7 +2,7 @@
 
 **Live interview intelligence in the browser** — no install. Record from your microphone or a shared meeting tab, stream a labeled transcript, mark moments as you go, and share structured notes and AI evaluation reports when the interview ends.
 
-Public landing page: [`/`](http://localhost:4173/) · Workspace: [`/app`](http://localhost:4173/app)
+Public landing page: [`/`](http://localhost:3000/) · Workspace: [`/app`](http://localhost:3000/app)
 
 ---
 
@@ -90,8 +90,8 @@ Accounts, interviews, and chat threads are stored in **MongoDB** per user — su
 
 | Layer | Choices |
 |-------|---------|
-| **Frontend** | React 19, Vite, Lucide icons, `@react-pdf/renderer` for PDFs |
-| **Backend** | Node.js, Express, WebSocket audio → **Gemini** live transcription & analysis |
+| **Frontend** | React 19, Next.js 15 (App Router), Lucide, `@react-pdf/renderer` |
+| **Backend** | Next.js route handlers, Vercel WebSocket upgrade on `/api/transcribe`, **Gemini** |
 | **Data** | MongoDB (Mongoose) — users, interviews, chat threads |
 | **Speech / LLM** | `GEMINI_API_KEY` — live transcribe, rubric/evidence, reports, streaming Q&amp;A |
 
@@ -107,10 +107,12 @@ cp .env.example .env   # optional: set GEMINI_API_KEY, MONGODB_URI, etc.
 npm run dev
 ```
 
-- Landing: [http://localhost:4173/](http://localhost:4173/)  
-- Workspace: [http://localhost:4173/app](http://localhost:4173/app)  
+- Landing: [http://localhost:3000/](http://localhost:3000/)  
+- Workspace: [http://localhost:3000/app](http://localhost:3000/app)  
 
 Create an account on first visit to the app. For live transcription and AI features, set `GEMINI_API_KEY` (see `.env.example`).
+
+For **live transcription** locally, use `npm run dev:vercel` (`vercel dev`) so `/api/transcribe` WebSocket upgrade matches production.
 
 **Production build**
 
@@ -125,9 +127,9 @@ npm start
 |----------|---------|
 | `GEMINI_API_KEY` | Live STT, rubric analysis, reports, Ask AI |
 | `MONGODB_URI` | MongoDB connection string (see `.env.example`) |
-| `SESSION_SECRET` | Stable cookie signing across restarts |
-| `COOKIE_SECURE` | Set `true` behind HTTPS |
-| `PORT` | Server port (default `4173`) |
+| `SESSION_SECRET` | Cookie signing — required on Vercel/production |
+| `COOKIE_SECURE` | Set `true` behind HTTPS (auto when `VERCEL` is set) |
+| `PORT` | `next dev` port (default `3000`) |
 
 ---
 
@@ -146,7 +148,7 @@ npm start
 ```bash
 npm test              # unit tests (evidence, reports, chat, speech, …)
 npm run test:browser  # Playwright (landing, workspace, auth mocks, mobile layout)
-npm run build         # production client build
+npm run build         # Next.js production build
 ```
 
 `npm run test:api` runs MongoDB auth/isolation tests (requires a local MongoDB instance).
@@ -155,7 +157,7 @@ npm run build         # production client build
 
 ## Repository branches
 
-Development is staged on version branches (`v1` … **`v8`**). **`v8`** is the latest line with landing page, live moments, transcript/report PDF exports, candidate reports, and persisted Ask AI chats.
+**`v9`** is the Next.js / Vercel branch. **`v8`** is the archived Vite + Express line.
 
 ---
 
