@@ -99,7 +99,7 @@ Accounts, interviews, and chat threads are stored in **MongoDB** per user — su
 
 ## Run locally
 
-**Requirements:** Node.js **22.12+**, **MongoDB** (default `mongodb://127.0.0.1:27017/hirelens`), **Chrome or Edge** for capture.
+**Requirements:** Node.js **22.12+**, **MongoDB** (set `MONGODB_URI` in `.env`, or default `mongodb://127.0.0.1:27017/hirelens`), **Chrome or Edge** for capture.
 
 ```bash
 npm ci
@@ -124,7 +124,7 @@ npm start
 | Variable | Purpose |
 |----------|---------|
 | `GEMINI_API_KEY` | Live STT, rubric analysis, reports, Ask AI |
-| `MONGODB_URI` | Database connection (optional override) |
+| `MONGODB_URI` | MongoDB connection string (see `.env.example`) |
 | `SESSION_SECRET` | Stable cookie signing across restarts |
 | `COOKIE_SECURE` | Set `true` behind HTTPS |
 | `PORT` | Server port (default `4173`) |
