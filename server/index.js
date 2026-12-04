@@ -2,13 +2,16 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
-import { analyzeInterview, connectTranscriber, streamInterviewAnswer } from './gemini.js';
+import { analyzeInterview, connectTranscriber, generateInterviewReport, generateInterviewRubric, streamInterviewAnswer } from './gemini.js';
+import { refreshStoredReport, validReport } from '../src/lib/report.js';
 import { randomBytes } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Account, connectDatabase, Interview } from './database.js';
+import { threadTitleFromMessages, toThreadDetail, toThreadSummary, validChatMessages } from './chat.js';
+import { Account, ChatThread, connectDatabase, Interview } from './database.js';
 import { createAuthentication } from './auth.js';
-import { transcriptEvidence } from './retrieval.js';
+import { buildInterviewAskContext, transcriptEvidence } from './retrieval.js';
+import { rubric, validRubric } from '../src/interview.js';
 
 const key = process.env.GEMINI_API_KEY?.trim();
 const port = Number(process.env.PORT || 4173);
@@ -43,16 +46,29 @@ app.get('/api/interviews', authentication.session, async (req, res) => {
   return res.json({ interviews: interviews.map(toInterview) });
 });
 app.put('/api/interviews/:id', authentication.session, async (req, res) => {
-  const { interviewId, name, role, question, elapsed, entries, pins, evidence, overrides, followup } = req.body ?? {};
+  const { interviewId, name, role, question, rubric: interviewRubric, elapsed, entries, pins, evidence, overrides, followup, report } = req.body ?? {};
+  const criteria = interviewRubric === undefined ? rubric : interviewRubric;
   if (typeof interviewId !== 'string' || interviewId.length > 80 || typeof name !== 'string' || name.length > 80
       || typeof role !== 'string' || role.length > 100 || typeof question !== 'string' || !question.trim() || question.length > 1000
+      || !validRubric(criteria)
       || !Number.isFinite(elapsed) || elapsed < 0 || !Array.isArray(entries) || entries.length > 500
       || !entries.every(validEntry) || !Array.isArray(pins) || pins.length > 500
-      || !pins.every(validPin) || !plainObject(evidence) || !plainObject(overrides)) {
+      || !pins.every(validPin) || !plainObject(evidence) || !plainObject(overrides)
+      || (report !== undefined && report !== null && !validReport(
+        refreshStoredReport(report, criteria, entries, evidence, overrides),
+        criteria, entries, pins,
+      ))) {
     return res.status(400).json({ error: 'Invalid interview scorecard.' });
   }
+  const update = {
+    name, role, question, rubric: criteria, elapsed, entries, pins, evidence, overrides, followup, owner: req.user._id, interviewId,
+  };
+  if (report !== undefined) {
+    update.report = report === null ? null : refreshStoredReport(report, criteria, entries, evidence, overrides);
+    update.reportGeneratedAt = report?.generatedAt ? new Date(report.generatedAt) : null;
+  }
   const interview = await Interview.findOneAndUpdate({ owner: req.user._id, interviewId }, {
-    $set: { name, role, question, elapsed, entries, pins, evidence, overrides, followup, owner: req.user._id, interviewId },
+    $set: update,
   }, { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true });
   return res.json({ interview: toInterview(interview.toObject()) });
 });
@@ -60,6 +76,54 @@ app.delete('/api/interviews/:id', authentication.session, async (req, res) => {
   await Interview.deleteOne({ owner: req.user._id, interviewId: req.params.id });
   return res.json({ ok: true });
 });
+async function interviewOwned(ownerId, interviewId) {
+  return Interview.exists({ owner: ownerId, interviewId });
+}
+
+app.get('/api/interviews/:id/chats', authentication.session, async (req, res) => {
+  if (!await interviewOwned(req.user._id, req.params.id)) return res.status(404).json({ error: 'Interview not found.' });
+  const threads = await ChatThread.find({ owner: req.user._id, interviewId: req.params.id }).sort({ updatedAt: -1 }).limit(40).lean();
+  return res.json({ threads: threads.map(toThreadSummary) });
+});
+app.post('/api/interviews/:id/chats', authentication.session, async (req, res) => {
+  if (!await interviewOwned(req.user._id, req.params.id)) return res.status(404).json({ error: 'Interview not found.' });
+  const count = await ChatThread.countDocuments({ owner: req.user._id, interviewId: req.params.id });
+  if (count >= 40) return res.status(400).json({ error: 'This interview already has 40 saved chats. Delete an old thread to start another.' });
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
+  const thread = await ChatThread.create({
+    owner: req.user._id,
+    interviewId: req.params.id,
+    threadId: randomBytes(16).toString('hex'),
+    title,
+    messages: [],
+  });
+  return res.status(201).json({ thread: toThreadDetail(thread.toObject()) });
+});
+app.get('/api/interviews/:id/chats/:threadId', authentication.session, async (req, res) => {
+  const thread = await ChatThread.findOne({ owner: req.user._id, interviewId: req.params.id, threadId: req.params.threadId }).lean();
+  if (!thread) return res.status(404).json({ error: 'Chat not found.' });
+  return res.json({ thread: toThreadDetail(thread) });
+});
+app.put('/api/interviews/:id/chats/:threadId', authentication.session, async (req, res) => {
+  const { messages, title } = req.body ?? {};
+  if (!validChatMessages(messages)) return res.status(400).json({ error: 'Invalid chat messages.' });
+  const nextTitle = title === undefined
+    ? undefined
+    : (typeof title === 'string' ? title.trim().slice(0, 120) : '');
+  const thread = await ChatThread.findOne({ owner: req.user._id, interviewId: req.params.id, threadId: req.params.threadId });
+  if (!thread) return res.status(404).json({ error: 'Chat not found.' });
+  thread.messages = messages;
+  if (nextTitle !== undefined) thread.title = nextTitle;
+  else if (!thread.title) thread.title = threadTitleFromMessages(messages);
+  await thread.save();
+  return res.json({ thread: toThreadDetail(thread.toObject()) });
+});
+app.delete('/api/interviews/:id/chats/:threadId', authentication.session, async (req, res) => {
+  const result = await ChatThread.deleteOne({ owner: req.user._id, interviewId: req.params.id, threadId: req.params.threadId });
+  if (!result.deletedCount) return res.status(404).json({ error: 'Chat not found.' });
+  return res.json({ ok: true });
+});
+
 app.post('/api/interviews/:id/ask', authentication.session, async (req, res) => {
   if (!key) return res.status(503).json({ error: 'Set GEMINI_API_KEY to ask questions about past interviews.' });
   const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
@@ -80,9 +144,18 @@ app.post('/api/interviews/:id/ask', authentication.session, async (req, res) => 
     text: entry.text,
     time: entry.time,
   }));
-  res.status(200).set({ 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
+  res.status(200).set({
+    'content-type': 'application/x-ndjson; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    'connection': 'keep-alive',
+    'x-accel-buffering': 'no',
+  });
   res.flushHeaders();
-  const send = event => res.write(`${JSON.stringify(event)}\n`);
+  res.socket?.setNoDelay?.(true);
+  const send = event => {
+    res.write(`${JSON.stringify(event)}\n`);
+    if (typeof res.flush === 'function') res.flush();
+  };
   if (!transcript.length) {
     send({ type: 'done', answer: 'This interview has no saved transcript yet.', citations: [] });
     return res.end();
@@ -90,7 +163,16 @@ app.post('/api/interviews/:id/ask', authentication.session, async (req, res) => 
   const controller = new AbortController();
   res.on('close', () => { if (!res.writableEnded) controller.abort(); });
   try {
-    const result = await streamInterviewAnswer(key, question, evidence, transcript, history, text => send({ type: 'delta', text }), controller.signal);
+    const result = await streamInterviewAnswer(
+      key,
+      question,
+      evidence,
+      transcript,
+      history,
+      text => send({ type: 'delta', text }),
+      controller.signal,
+      buildInterviewAskContext(saved),
+    );
     send({ type: 'done', ...result });
     return res.end();
   } catch (error) {
@@ -101,18 +183,94 @@ app.post('/api/interviews/:id/ask', authentication.session, async (req, res) => 
 });
 app.post('/api/analyze', authentication.session, async (req, res) => {
   if (!key) return res.status(503).json({ error: 'Set GEMINI_API_KEY to enable live analysis.' });
-  const { question, entries } = req.body ?? {};
+  const { question, entries, rubric: interviewRubric } = req.body ?? {};
+  const criteria = interviewRubric === undefined ? rubric : interviewRubric;
   if (typeof question !== 'string' || question.length > 1000 || !Array.isArray(entries)
+      || !validRubric(criteria)
       || entries.length > 40 || !entries.every(e => e && ['mic', 'tab'].includes(e.source)
       && typeof e.id === 'string' && typeof e.text === 'string' && e.text.length <= 4000)) {
     return res.status(400).json({ error: 'Invalid interview context.' });
   }
   if (!entries.some(entry => entry.source === 'tab')) return res.json({ evidence: {}, followup: null });
   try {
-    return res.json(await analyzeInterview(key, question, entries));
+    return res.json(await analyzeInterview(key, question, entries, criteria));
   } catch (error) {
     const message = /^Gemini analysis returned HTTP \d+\.$/.test(error.message)
       ? error.message : 'Gemini analysis is unavailable. You can retry from the suggestions panel.';
+    return res.status(502).json({ error: message });
+  }
+});
+app.post('/api/report/generate', authentication.session, async (req, res) => {
+  if (!key) return res.status(503).json({ error: 'Set GEMINI_API_KEY to generate candidate reports.' });
+  const payload = req.body ?? {};
+  const criteria = payload.rubric === undefined ? rubric : payload.rubric;
+  if (typeof payload.name !== 'string' || !payload.name.trim() || payload.name.length > 80
+      || typeof payload.role !== 'string' || payload.role.length > 100
+      || typeof payload.question !== 'string' || !payload.question.trim() || payload.question.length > 1000
+      || !validRubric(criteria) || !Number.isFinite(payload.elapsed) || payload.elapsed < 0
+      || !Array.isArray(payload.entries) || payload.entries.length > 500 || !payload.entries.every(validEntry)
+      || !Array.isArray(payload.pins) || payload.pins.length > 500 || !payload.pins.every(validPin)
+      || !plainObject(payload.evidence) || !plainObject(payload.overrides)) {
+    return res.status(400).json({ error: 'Invalid interview context for report generation.' });
+  }
+  if (!payload.entries.some(entry => entry.source === 'tab')) {
+    return res.status(400).json({ error: 'Add candidate transcript segments before generating a report.' });
+  }
+  try {
+    const report = await generateInterviewReport(key, {
+      name: payload.name.trim(),
+      role: payload.role.trim(),
+      question: payload.question.trim(),
+      rubric: criteria,
+      elapsed: payload.elapsed,
+      entries: payload.entries,
+      pins: payload.pins,
+      evidence: payload.evidence,
+      overrides: payload.overrides,
+      followup: payload.followup ?? null,
+    });
+    return res.json({ report });
+  } catch (error) {
+    const message = /^Gemini report returned HTTP \d+\.$/.test(error.message)
+      ? error.message : error.message === 'Gemini returned an invalid evaluation report.'
+        ? error.message : 'Gemini could not generate a report. Try again.';
+    return res.status(502).json({ error: message });
+  }
+});
+app.post('/api/interviews/:id/report/generate', authentication.session, async (req, res) => {
+  if (!key) return res.status(503).json({ error: 'Set GEMINI_API_KEY to generate candidate reports.' });
+  const interview = await Interview.findOne({ owner: req.user._id, interviewId: req.params.id }).lean();
+  if (!interview) return res.status(404).json({ error: 'Interview not found.' });
+  const saved = toInterview(interview);
+  if (!saved.entries.some(entry => entry.source === 'tab')) {
+    return res.status(400).json({ error: 'Add candidate transcript segments before generating a report.' });
+  }
+  try {
+    const report = await generateInterviewReport(key, saved);
+    await Interview.updateOne({ owner: req.user._id, interviewId: req.params.id }, {
+      $set: { report, reportGeneratedAt: new Date(report.generatedAt) },
+    });
+    return res.json({ report });
+  } catch (error) {
+    const message = /^Gemini report returned HTTP \d+\.$/.test(error.message)
+      ? error.message : error.message === 'Gemini returned an invalid evaluation report.'
+        ? error.message : 'Gemini could not generate a report. Try again.';
+    return res.status(502).json({ error: message });
+  }
+});
+app.post('/api/rubric/generate', authentication.session, async (req, res) => {
+  if (!key) return res.status(503).json({ error: 'Set GEMINI_API_KEY to generate a rubric with AI.' });
+  const { role, question, focus = '' } = req.body ?? {};
+  if (typeof role !== 'string' || !role.trim() || role.length > 100
+      || typeof question !== 'string' || !question.trim() || question.length > 1000
+      || typeof focus !== 'string' || focus.length > 500) {
+    return res.status(400).json({ error: 'Add a role and interview question before generating a rubric.' });
+  }
+  try {
+    return res.json({ rubric: await generateInterviewRubric(key, role.trim(), question.trim(), focus.trim()) });
+  } catch (error) {
+    const message = /^Gemini rubric returned HTTP \d+\.$/.test(error.message)
+      ? error.message : 'Gemini could not generate a rubric. Try again.';
     return res.status(502).json({ error: message });
   }
 });
@@ -252,7 +410,10 @@ if (process.argv.includes('--dev')) {
 } else {
   const dist = fileURLToPath(new URL('../dist/', import.meta.url));
   app.use(express.static(dist));
-  app.get('/', (_req, res) => res.sendFile('index.html', { root: dist }));
+  const spa = (_req, res) => res.sendFile('index.html', { root: dist });
+  app.get('/', spa);
+  app.get('/app', spa);
+  app.get('/app/*', spa);
 }
 
 server.listen(port, '127.0.0.1', () => {
@@ -260,10 +421,17 @@ server.listen(port, '127.0.0.1', () => {
 });
 
 function toInterview(interview) {
+  const criteria = interview.rubric?.length ? interview.rubric : rubric;
+  const entries = interview.entries ?? [];
+  const evidence = interview.evidence ?? {};
+  const overrides = interview.overrides ?? {};
   return {
     id: interview.interviewId, name: interview.name, role: interview.role, question: interview.question,
-    elapsed: interview.elapsed, entries: interview.entries ?? [], pins: interview.pins ?? [],
-    evidence: interview.evidence ?? {}, overrides: interview.overrides ?? {}, followup: interview.followup ?? null,
+    rubric: criteria,
+    elapsed: interview.elapsed, entries, pins: interview.pins ?? [],
+    evidence, overrides, followup: interview.followup ?? null,
+    report: refreshStoredReport(interview.report, criteria, entries, evidence, overrides),
+    reportGeneratedAt: interview.reportGeneratedAt ? new Date(interview.reportGeneratedAt).toISOString() : null,
     status: 'done',
   };
 }
@@ -280,7 +448,7 @@ function validEntry(entry) {
 
 function validPin(pin) {
   return plainObject(pin) && typeof pin.id === 'string' && pin.id.length <= 80
-    && ['strong', 'flag'].includes(pin.type) && typeof pin.entryId === 'string'
+    && ['strong', 'flag', 'moment'].includes(pin.type) && typeof pin.entryId === 'string'
     && typeof pin.quote === 'string' && pin.quote.length <= 4000
     && Number.isFinite(pin.time) && pin.time >= 0;
 }

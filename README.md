@@ -1,33 +1,164 @@
 # HireLens
 
-A local interview workspace with account login, private MongoDB transcript storage, a technical rubric, suggested follow-up questions, and timestamped quote highlights.
+**Live interview intelligence in the browser** — no install. Record from your microphone or a shared meeting tab, stream a labeled transcript, mark moments as you go, and share structured notes and AI evaluation reports when the interview ends.
+
+Public landing page: [`/`](http://localhost:4173/) · Workspace: [`/app`](http://localhost:4173/app)
+
+---
+
+## Problem
+
+Hiring panels and team leads run **back-to-back calls**. Notes end up scattered, debriefs start from memory, and there is rarely time to produce something shareable before the next candidate.
+
+Typical pain points:
+
+- Typing in a doc **pulls attention away** from the conversation  
+- **Mic and video-call audio** never land in one timeline  
+- **Decisions and action items** are delayed until someone rewrites messy notes  
+- Stakeholders need a **durable record** without joining another tool or installing software  
+
+### User story
+
+> As a team lead on back-to-back interviews, I want to open a link, hit record, and get **clean notes I can share** before my next meeting starts.
+
+---
+
+## What HireLens solves
+
+HireLens is a **browser app** (desktop **Chrome** and **Edge**) that:
+
+1. **Captures audio** from the interviewer microphone and/or **shared tab audio** from the video call (`getDisplayMedia` / Web Audio).  
+2. **Streams speech to text** over WebSockets with **speaker labels and timestamps** on each segment.  
+3. Lets interviewers **mark evidence live** (strong signals, red flags, and timestamp bookmarks) against a **custom or AI-generated rubric**.  
+4. Produces **scorecards and AI candidate reports** when recording stops, with **PDF exports** and **persisted Q&amp;A** over saved transcripts.  
+
+Accounts, interviews, and chat threads are stored in **MongoDB** per user — suitable for private team use, not anonymous public links (shareable read-only notes can be added as a stretch).
+
+---
+
+## Features
+
+### Capture & transcript
+
+| Capability | Description |
+|------------|-------------|
+| **Microphone** | Interviewer audio from the browser |
+| **Browser tab** | Candidate / call audio via tab share |
+| **Live transcript** | Interviewer vs candidate labels, timestamps, interim “draft” lines while speaking |
+| **Interview room** | Starts **empty**; demo session available under **Past interviews** |
+
+### During the interview
+
+| Capability | Description |
+|------------|-------------|
+| **Skill rubric** | Default or AI-generated criteria; live coverage from Gemini + manual overrides |
+| **Strong Signal / Red Flag** | Pin quotes from transcript lines into **Highlights** |
+| **Mark moment** | One-click **live bookmark** at the current clock time; jump back later from Highlights |
+| **Follow-up suggestions** | AI-proposed question from rubric gaps |
+| **Autosave** | Logged-in users: transcript, pins, and reports sync to MongoDB during and after live sessions |
+
+### After the interview
+
+| Capability | Description |
+|------------|-------------|
+| **Past interviews** | Reopen saved scorecards |
+| **Export transcript PDF** | Rubric, highlights, follow-up, and full transcript (same content as the legacy scorecard export) |
+| **Generate report** | Structured **LLM evaluation** (summary, scores, recommendation, rubric assessment) |
+| **Download Markdown / Download report PDF** | AI report exports |
+| **Candidate report page** | Full report UI with evidence links into the transcript |
+
+### Ask AI
+
+| Capability | Description |
+|------------|-------------|
+| **Interview Q&amp;A** | Questions grounded in **one interview’s transcript** (full-context, not vector RAG) |
+| **Citations** | Answers link to candidate utterances |
+| **Chat history** | Multiple threads per interview, auto-saved after each turn |
+| **Context** | Transcript, rubric, pins, and optional evaluation report |
+
+### Product shell
+
+| Capability | Description |
+|------------|-------------|
+| **Marketing landing** | Problem → solution story, feature overview, CTA to workspace (`/`) |
+| **Auth** | Register / sign in, scrypt passwords, HttpOnly session cookies |
+| **Navigation** | Home, Interview room, Candidate report, Past interviews, Ask AI |
+
+---
+
+## Stack
+
+| Layer | Choices |
+|-------|---------|
+| **Frontend** | React 19, Vite, Lucide icons, `@react-pdf/renderer` for PDFs |
+| **Backend** | Node.js, Express, WebSocket audio → **Gemini** live transcription & analysis |
+| **Data** | MongoDB (Mongoose) — users, interviews, chat threads |
+| **Speech / LLM** | `GEMINI_API_KEY` — live transcribe, rubric/evidence, reports, streaming Q&amp;A |
+
+---
 
 ## Run locally
 
-Requires Node.js 22.12+, a local MongoDB service, and Chrome or Edge for tab audio. Install with `npm ci`, then launch with `npm run dev` and open [localhost:4173](http://localhost:4173). Create an account or sign in to view the demo interview and your saved scorecards.
-
-The server connects to the local MongoDB instance at `mongodb://127.0.0.1:27017/hirelens` by default. Create an account on the sign-in screen. For live interviews, set `GEMINI_API_KEY` in the server environment. To enter the key without recording it in shell history, run the following from this directory in Bash:
+**Requirements:** Node.js **22.12+**, **MongoDB** (default `mongodb://127.0.0.1:27017/hirelens`), **Chrome or Edge** for capture.
 
 ```bash
-read -rs -p 'Gemini API key: ' GEMINI_API_KEY
-printf '\n'
-export GEMINI_API_KEY
+npm ci
+cp .env.example .env   # optional: set GEMINI_API_KEY, MONGODB_URI, etc.
 npm run dev
 ```
 
-The server listens on loopback. It reads an optional ignored `.env` file for local configuration. For the production build, use `npm run build` followed by `npm start`.
+- Landing: [http://localhost:4173/](http://localhost:4173/)  
+- Workspace: [http://localhost:4173/app](http://localhost:4173/app)  
 
-## Interview flow
+Create an account on first visit to the app. For live transcription and AI features, set `GEMINI_API_KEY` (see `.env.example`).
 
-1. Start a new interview and allow microphone access. The app labels this source **Interviewer**.
-2. Select **Browser tab** in the interview room. Choose the call tab and enable **Share tab audio**. The app labels this stream **Candidate**.
-3. Select a finalized transcript row or a phrase within it and pin it with **Strong Signal** or **Red Flag**. Click a rubric evidence icon or a saved highlight to find the corresponding transcript segment.
-4. End the interview to save the scorecard to your MongoDB account. Use **Export scorecard** for a Markdown file.
+**Production build**
 
-Gemini 3.5 Transcribe Live receives audio through the local backend. Gemini 3.5 Flash-Lite reads finalized candidate segments with recent interview context and proposes rubric updates and follow-ups. Interviewers can override the rubric boxes. Accounts use scrypt password hashes and HttpOnly cookies. Interview documents are scoped by account in MongoDB. Set `MONGODB_URI` to use another database, `SESSION_SECRET` for a stable signing key across restarts and server instances, and `COOKIE_SECURE=true` when serving over HTTPS.
+```bash
+npm run build
+npm start
+```
 
-## Checks
+### Environment
 
-- `npm test` checks evidence attribution, manual rubric overrides, exact quote export, speech boundaries, and MongoDB account isolation with registration, login, and logout.
-- `npm run test:browser` uses an installed Chrome to check transcript highlighting and export, simulated microphone and tab inputs with mocked provider events, scorecard persistence, and the mobile layout.
-- `npm run build` builds the production client.
+| Variable | Purpose |
+|----------|---------|
+| `GEMINI_API_KEY` | Live STT, rubric analysis, reports, Ask AI |
+| `MONGODB_URI` | Database connection (optional override) |
+| `SESSION_SECRET` | Stable cookie signing across restarts |
+| `COOKIE_SECURE` | Set `true` behind HTTPS |
+| `PORT` | Server port (default `4173`) |
+
+---
+
+## Typical flow
+
+1. Open **`/app`**, sign in, click **Start live interview** (candidate name, role, question, rubric).  
+2. Connect **Microphone** and **Browser tab** (share tab audio).  
+3. Use **Mark moment**, **Strong Signal**, and **Red Flag** as the conversation runs.  
+4. **End interview** — session saves for your account.  
+5. **Generate report**, export **transcript PDF** or **report PDF**, or open **Ask AI** on the saved interview.
+
+---
+
+## Tests
+
+```bash
+npm test              # unit tests (evidence, reports, chat, speech, …)
+npm run test:browser  # Playwright (landing, workspace, auth mocks, mobile layout)
+npm run build         # production client build
+```
+
+`npm run test:api` runs MongoDB auth/isolation tests (requires a local MongoDB instance).
+
+---
+
+## Repository branches
+
+Development is staged on version branches (`v1` … **`v8`**). **`v8`** is the latest line with landing page, live moments, transcript/report PDF exports, candidate reports, and persisted Ask AI chats.
+
+---
+
+## License
+
+Private project — see repository owner for terms.

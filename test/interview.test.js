@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validateAnalysis } from '../server/gemini.js';
 import { speechBoundaries } from '../server/speech.js';
-import { clock, isCovered, reportText, sample } from '../src/interview.js';
+import { clock, isCovered, reportText, resolveMomentEntryId, rubric, sample, validRubric } from '../src/interview.js';
 
 test('evidence only links known criteria to candidate utterances', () => {
   const result = validateAnalysis({ evidence: [
@@ -17,12 +17,37 @@ test('evidence only links known criteria to candidate utterances', () => {
   });
 });
 
+test('validates custom rubric criteria and constrains live evidence to those criteria', () => {
+  const custom = [
+    { id: 'custom-cache', group: 'Reliability', label: 'Explains cache invalidation' },
+    { id: 'custom-scale', group: 'Scalability', label: 'Plans for traffic growth' },
+  ];
+  assert.equal(validRubric(custom), true);
+  assert.equal(validRubric([{ ...custom[0] }, { ...custom[0] }]), false);
+  assert.equal(validRubric([{ ...custom[0], label: '' }]), false);
+  const result = validateAnalysis({ evidence: [
+    { criterion: 'custom-cache', entryId: 's4' },
+    { criterion: 'architecture', entryId: 's4' },
+  ], followup: null }, sample.entries, custom);
+  assert.deepEqual(result.evidence, { 'custom-cache': 's4' });
+  const report = reportText({ ...sample, rubric: custom });
+  assert.ok(report.includes('Reliability · Explains cache invalidation'));
+  assert.ok(!report.includes(rubric[0].label));
+});
+
 test('interviewer overrides win over Gemini evidence', () => {
   const session = { ...sample, overrides: { architecture: false, tradeoffs: true } };
   assert.equal(isCovered(session, 'architecture'), false);
   assert.equal(isCovered(session, 'tradeoffs'), true);
   assert.equal(isCovered(session, 'explains'), true);
   assert.equal(isCovered(session, 'edge-cases'), false);
+});
+
+test('live moment pins resolve to the nearest transcript segment by timestamp', () => {
+  const session = { entries: sample.entries, pins: [] };
+  assert.equal(resolveMomentEntryId(session, { time: 18, entryId: 's2' }), 's2');
+  assert.equal(resolveMomentEntryId(session, { time: 25, entryId: '' }), 's2');
+  assert.equal(resolveMomentEntryId(session, { time: 4, entryId: '' }), 's1');
 });
 
 test('scorecard export retains exact highlights and utterance timestamps', () => {
