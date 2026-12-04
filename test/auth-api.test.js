@@ -75,6 +75,19 @@ test('accounts authenticate and MongoDB interview records stay private to their 
   assert.equal(saved.status, 200);
   assert.equal((await saved.json()).interview.entries[0].text, 'Candidate answer.');
 
+  const createdChat = await request('/api/interviews/private-round/chats', { method: 'POST', body: '{}' }, ownerCookie);
+  assert.equal(createdChat.status, 201);
+  const threadId = (await createdChat.json()).thread.id;
+  const savedChat = await request(`/api/interviews/private-round/chats/${threadId}`, {
+    method: 'PUT',
+    body: JSON.stringify({ messages: [
+      { id: 'u1', role: 'user', text: 'What did they say?' },
+      { id: 'a1', role: 'assistant', text: 'Candidate answer.', citations: [] },
+    ] }),
+  }, ownerCookie);
+  assert.equal(savedChat.status, 200);
+  assert.equal((await savedChat.json()).thread.messageCount, 2);
+
   const secondRegistration = await request('/api/auth/register', {
     method: 'POST', body: JSON.stringify({ name: 'Second', email: 'second@example.com', password: 'second-secret-pass' }),
   });
@@ -82,6 +95,7 @@ test('accounts authenticate and MongoDB interview records stay private to their 
   assert.equal(secondRegistration.status, 201);
   assert.deepEqual((await (await request('/api/interviews', {}, secondCookie)).json()).interviews, []);
   assert.equal((await request('/api/interviews/private-round', { method: 'DELETE' }, secondCookie)).status, 200);
+  assert.equal((await request(`/api/interviews/private-round/chats/${threadId}`, {}, secondCookie)).status, 404);
   assert.equal((await (await request('/api/interviews', {}, ownerCookie)).json()).interviews.length, 1);
 
   const login = await request('/api/auth/login', {

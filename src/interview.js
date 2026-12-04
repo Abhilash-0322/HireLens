@@ -7,12 +7,50 @@ export const rubric = [
   { id: 'explains', group: 'Communication', label: 'Explains reasoning clearly' },
 ];
 
+export function validRubric(items) {
+  return Array.isArray(items) && items.length > 0 && items.length <= 12
+    && items.every(item => item && typeof item.id === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(item.id)
+      && typeof item.group === 'string' && item.group.trim().length > 0 && item.group.length <= 60
+      && typeof item.label === 'string' && item.label.trim().length > 0 && item.label.length <= 160)
+    && new Set(items.map(item => item.id)).size === items.length;
+}
+
 export const speakers = { mic: 'Interviewer', tab: 'Candidate' };
-export const highlightLabels = { strong: 'Strong Signal', flag: 'Red Flag' };
+export const highlightLabels = { strong: 'Strong Signal', flag: 'Red Flag', moment: 'Live moment' };
+
+export function resolveMomentEntryId(session, pin) {
+  if (pin.entryId && session.entries.some(entry => entry.id === pin.entryId)) return pin.entryId;
+  let match = '';
+  for (const entry of session.entries) {
+    if (entry.time <= pin.time) match = entry.id;
+    else break;
+  }
+  return match;
+}
+
+export function sortPinsByTime(pins = []) {
+  return [...pins].sort((left, right) => left.time - right.time || left.id.localeCompare(right.id));
+}
 
 export function clock(seconds) {
   const whole = Math.max(0, Math.floor(seconds));
   return [Math.floor(whole / 60), whole % 60].map(part => String(part).padStart(2, '0')).join(':');
+}
+
+export function createEmptySession() {
+  return {
+    id: 'draft',
+    status: 'idle',
+    name: '',
+    role: '',
+    question: '',
+    elapsed: 0,
+    entries: [],
+    pins: [],
+    evidence: {},
+    overrides: {},
+    followup: null,
+  };
 }
 
 export const sample = {
@@ -43,14 +81,14 @@ export function reportText(session) {
     '# Interview scorecard',
     session.name, session.role, session.question, `Duration: ${clock(session.elapsed)}`,
     '', '## Rubric',
-    ...rubric.map(item => {
+    ...(session.rubric?.length ? session.rubric : rubric).map(item => {
       const evidence = session.entries.find(entry => entry.id === session.evidence[item.id]);
       return `- [${isCovered(session, item.id) ? 'x' : ' '}] ${item.group} · ${item.label}${
         evidence ? ` (transcript ${clock(evidence.time)})` : ''
       }`;
     }),
     '', '## Highlights',
-    ...session.pins.map(pin => `- ${clock(pin.time)} · ${highlightLabels[pin.type]} · “${pin.quote}”`),
+    ...session.pins.map(pin => `- ${clock(pin.time)} · ${highlightLabels[pin.type] ?? pin.type} · “${pin.quote}”`),
     '', '## Follow-up',
     session.followup?.question ?? '—',
     '', '## Transcript',

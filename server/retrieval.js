@@ -26,3 +26,37 @@ export function transcriptEvidence(interviews) {
   }
   return evidence;
 }
+
+export function buildInterviewAskContext(interview) {
+  const report = interview.report ?? null;
+  return {
+    candidate: { name: interview.name, role: interview.role },
+    interviewQuestion: interview.question,
+    durationSeconds: interview.elapsed,
+    rubric: interview.rubric ?? [],
+    interviewerHighlights: (interview.pins ?? []).map(pin => ({
+      type: pin.type,
+      quote: pin.quote,
+      time: pin.time,
+    })),
+    liveCoverage: interview.evidence ?? {},
+    suggestedFollowUp: interview.followup ?? null,
+    evaluationReport: report ? {
+      generatedAt: report.generatedAt ?? null,
+      summary: report.summary,
+      overallScore: report.overallScore,
+      recommendation: report.recommendation,
+      coverage: report.coverage,
+      strengths: report.strengths,
+      concerns: report.concerns,
+      rubricAssessment: (report.rubricAssessment ?? []).map(row => ({
+        criterionId: row.criterionId,
+        label: row.label,
+        status: row.status,
+        score: row.score,
+        notes: row.notes,
+        evidence: row.evidence,
+      })),
+    } : null,
+  };
+}
