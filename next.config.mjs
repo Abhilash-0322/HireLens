@@ -8,6 +8,11 @@ const nextConfig = {
   outputFileTracingRoot: root,
   serverExternalPackages: ['mongoose'],
   reactStrictMode: true,
+  env: {
+    NEXT_PUBLIC_TRANSCRIBE_PATH:
+      process.env.NEXT_PUBLIC_TRANSCRIBE_PATH
+      || (process.env.NODE_ENV === 'production' ? '/api/transcribe' : '/hirelens-ws/transcribe'),
+  },
 };
 
 export default nextConfig;

@@ -1,8 +1,12 @@
 const paths = { mic: 'Microphone', tab: 'Tab audio' };
 
+function transcribePath() {
+  return process.env.NEXT_PUBLIC_TRANSCRIBE_PATH || '/api/transcribe';
+}
+
 function transcribeUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${protocol}://${window.location.host}/api/transcribe`;
+  return `${protocol}://${window.location.host}${transcribePath()}`;
 }
 
 export async function openAudioSource(source, onEvent) {
@@ -86,11 +90,23 @@ export async function openAudioSource(source, onEvent) {
           if (activeGeneration === generation) onEvent(type, text);
         };
 
-        socket.onclose = () => {
+        socket.onclose = async () => {
           clearTimeout(timeout);
           if (released || stopping || activeGeneration !== generation) return;
           if (!settled) {
-            reject(new Error(`${paths[source]} disconnected.`));
+            let message = `${paths[source]} could not connect to live transcription.`;
+            try {
+              const me = await fetch('/api/auth/me');
+              if (!me.ok) message = 'Sign in to use live transcription.';
+              else {
+                const probe = await fetch(transcribePath(), { headers: { accept: 'application/json' } });
+                if (probe.status === 426) {
+                  const body = await probe.json().catch(() => ({}));
+                  message = body.hint || body.error || message;
+                }
+              }
+            } catch { /* ignore */ }
+            reject(new Error(message));
             return;
           }
           if (!upstreamError) {
