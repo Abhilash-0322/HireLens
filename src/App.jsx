@@ -17,7 +17,7 @@ import { AuthLoading, AuthScreen } from './components/AuthScreen.jsx';
 import { CandidateReport } from './components/CandidateReport.jsx';
 import { Modal } from './components/Modal.jsx';
 import { Sidebar } from './components/Sidebar.jsx';
-import { ReportPage } from './pages/ReportPage.jsx';
+import { ReportPage } from './views/ReportPage.jsx';
 import { ExportReportPdfButton } from './components/ExportReportPdfButton.jsx';
 import { ExportTranscriptPdfButton } from './components/ExportTranscriptPdfButton.jsx';
 

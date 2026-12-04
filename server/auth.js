@@ -44,54 +44,56 @@ export function createAuthentication(secret, secureCookie = false) {
     return expected.length === actual.length && timingSafeEqual(actual, expected);
   }
 
-  async function register(req, res) {
-    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  function accountResponse(account) {
+    const token = sign({ id: String(account._id), exp: Date.now() + lifetime });
+    return {
+      status: 200,
+      user: { id: String(account._id), name: account.name, email: account.email },
+      setCookie: cookie(token),
+    };
+  }
+
+  async function handleRegister(body) {
+    const name = typeof body?.name === 'string' ? body.name.trim() : '';
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
     if (!name || name.length > 80 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254
       || password.length < 10 || password.length > 256) {
-      return res.status(400).json({ error: 'Use a name, valid email, and password with at least 10 characters.' });
+      return { status: 400, body: { error: 'Use a name, valid email, and password with at least 10 characters.' } };
     }
     try {
       const account = await Account.create({ name, email, passwordHash: await hashPassword(password) });
-      res.setHeader('Set-Cookie', cookie(sign({ id: String(account._id), exp: Date.now() + lifetime })));
-      return res.status(201).json({ user: { id: String(account._id), name: account.name, email: account.email } });
+      return { ...accountResponse(account), status: 201 };
     } catch (error) {
-      if (error.code === 11000) return res.status(409).json({ error: 'An account with that email already exists.' });
+      if (error.code === 11000) return { status: 409, body: { error: 'An account with that email already exists.' } };
       throw error;
     }
   }
 
-  async function login(req, res) {
-    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  async function handleLogin(body) {
+    const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
     const account = await Account.findOne({ email }).select('+passwordHash');
     if (!account || !(await verifyPassword(password, account.passwordHash))) {
-      return res.status(401).json({ error: 'Email or password is incorrect.' });
+      return { status: 401, body: { error: 'Email or password is incorrect.' } };
     }
-    res.setHeader('Set-Cookie', cookie(sign({ id: String(account._id), exp: Date.now() + lifetime })));
-    return res.json({ user: { id: String(account._id), name: account.name, email: account.email } });
+    return accountResponse(account);
   }
 
-  async function authenticatedUser(req) {
-    const token = (req.headers.cookie || '').split(';').map(part => part.trim())
+  function handleLogout() {
+    return { status: 200, body: { ok: true }, setCookie: cookie('', 0) };
+  }
+
+  async function authenticatedUserFromCookieHeader(cookieHeader = '') {
+    const token = cookieHeader.split(';').map(part => part.trim())
       .find(part => part.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
     const payload = unsign(token);
     if (!payload) return null;
     return Account.findById(payload.id).select('name email');
   }
 
-  async function session(req, res, next) {
-    const account = await authenticatedUser(req);
-    if (!account) return res.status(401).json({ error: 'Sign in to access your interviews.' });
-    req.user = account;
-    return next();
-  }
-
-  function logout(_req, res) {
-    res.setHeader('Set-Cookie', cookie('', 0));
-    return res.json({ ok: true });
-  }
-
-  return { register, login, session, logout, authenticatedUser };
+  return {
+    handleRegister, handleLogin, handleLogout,
+    authenticatedUserFromCookieHeader, cookieName, sign, cookie,
+  };
 }

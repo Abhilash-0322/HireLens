@@ -1,0 +1,16 @@
+{
+  "functions": {
+    "app/api/transcribe/route.js": {
+      "maxDuration": 300
+    },
+    "app/api/interviews/*/ask/route.js": {
+      "maxDuration": 120
+    },
+    "app/api/report/generate/route.js": {
+      "maxDuration": 120
+    },
+    "app/api/interviews/*/report/generate/route.js": {
+      "maxDuration": 120
+    }
+  }
+}
